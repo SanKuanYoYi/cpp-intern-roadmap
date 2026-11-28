@@ -1,26 +1,39 @@
 #include "EventLoopThread.h"
 #include "EventLoop.h"
+#include <cstdio>
 #include <mutex>
+#include <sys/syscall.h>
 #include <thread>
+#include <unistd.h>
 
 EventLoopThread::EventLoopThread() = default;
 
 EventLoopThread::~EventLoopThread() {
+  // fprintf(stderr, "[et dtor] this=%p joinable=%d loop_=%p\n", (void *)this,
+  //       (int)thread_.joinable(), (void *)loop_);
   EventLoop *loop = nullptr;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!thread_.joinable()) {
-      return; // 从没调过 startLoop
+      fprintf(stderr, "[et dtor] not joinable, return\n");
+      return;
     }
-    loop = loop_; // 此时必然非空（见说明）
+    loop = loop_;
   }
-
-  loop->quit();   // ① 置退出标志 + 按铃
-  thread_.join(); // ② 等子线程真正退出
+  // fprintf(stderr, "[et dtor] calling loop->quit() loop=%p\n", (void
+  // *)loop);
+  if (loop)
+    loop->quit();
+  // fprintf(stderr, "[et dtor] joining\n");
+  thread_.join();
+  // fprintf(stderr, "[et dtor] joined, return\n");
 }
 
 void EventLoopThread::threadFunc() {
   EventLoop loop; // ← 必须在线程内构造
+
+  // fprintf(stderr, "[thread] new EventLoop %p tid=%ld\n", (void *)&loop,
+  //         (long)::syscall(SYS_gettid));
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -32,14 +45,15 @@ void EventLoopThread::threadFunc() {
 }
 
 EventLoop *EventLoopThread::startLoop() {
+  // fprintf(stderr, "[startLoop] enter this=%p\n", (void *)this);
   thread_ = std::thread([this] { threadFunc(); });
-
+  // fprintf(stderr, "[startLoop] thread started\n");
   EventLoop *loop = nullptr;
   {
     std::unique_lock<std::mutex> lock(mutex_);
     cond_.wait(lock, [this] { return loop_ != nullptr; });
     loop = loop_;
   }
-
+  // fprintf(stderr, "[startLoop] got loop=%p, return\n", (void *)loop);
   return loop;
 }

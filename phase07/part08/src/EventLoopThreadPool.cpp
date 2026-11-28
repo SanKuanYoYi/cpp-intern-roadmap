@@ -3,6 +3,7 @@
 #include "EventLoopThread.h"
 
 #include <cstddef>
+#include <cstdio>
 #include <memory>
 
 EventLoopThreadPool::EventLoopThreadPool(EventLoop *baseLoop, int numThreads)
@@ -11,23 +12,27 @@ EventLoopThreadPool::EventLoopThreadPool(EventLoop *baseLoop, int numThreads)
 EventLoopThreadPool::~EventLoopThreadPool() = default;
 
 void EventLoopThreadPool::start() {
+  // fprintf(stderr, "[pool] start() numThreads=%d\n", numThreads_);
   if (started_)
-    return; // ← 幂等
-
+    return;
   started_ = true;
-
-  if (numThreads_ <= 0) { // ① 退化：不另开线程
+  if (numThreads_ <= 0) {
     loops_.push_back(baseLoop_);
     return;
   }
 
-  loops_.reserve(static_cast<std::size_t>(numThreads_));
-  threads_.reserve(static_cast<std::size_t>(numThreads_));
+  loops_.reserve((size_t)numThreads_);
+  threads_.reserve((size_t)numThreads_);
 
   for (int i = 0; i < numThreads_; i++) {
+    // fprintf(stderr, "[pool] i=%d enter loop\n", i);
     auto t = std::make_unique<EventLoopThread>();
-    loops_.push_back(t->startLoop()); // ② 阻塞到该线程就绪
-    threads_.push_back(std::move(t)); // ③ 转交所有权
+    // fprintf(stderr, "[pool] i=%d EventLoopThread constructed\n", i);
+    EventLoop *l = t->startLoop();
+    // fprintf(stderr, "[pool] i=%d startLoop returned %p\n", i, (void *)l);
+    loops_.push_back(l);
+    threads_.push_back(std::move(t));
+    // fprintf(stderr, "[pool] i=%d done\n", i);
   }
 }
 

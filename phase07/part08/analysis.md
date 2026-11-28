@@ -345,4 +345,26 @@ tv.tv_usec = 0;
 ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 这样 5 秒收不到数据就返回 -1（EAGAIN），worker 退出。
 
+### 问题
+Q1 你的 4 线程版，top -H 看到几个线程在跑？如果只有 1 个，可能是什么原因？（列三种）
 
+Q2 单连接 QPS 有上限，这个上限由什么决定？为什么加线程不能让单连接变快？
+
+Q3 你现在的 echo 逻辑里，一次请求-响应要经过几次 read/write 系统调用？能不能减少？（提示：send 时如果 out_ 空，能不能直接 write 而不是先 append 再 tryFlush？）
+
+Q4 如果 QPS 上不去，而 server CPU 只有 40%，你下一步查什么？
+
+Q5 简历上写"QPS 8 万"，面试官问"什么机器、什么协议、多少连接、延迟多少"——这四个数字你现在能答吗？
+
+C++ 主从 Reactor 网络库（epoll ET + 多线程 EventLoop）
+· 4 核 WSL2 / loopback / TCP echo（4B 长度 + 5B payload）/ 200 连接
+· 1 线程 7.3 万 QPS → 4 线程 8.8 万 QPS，平均延迟 2.28 ms
+· 用 pidstat 定位瓶颈在 syscall（system 占 80%）与同机客户端争抢（%wait 42%）
+
+
+
+单线程 epoll 在 200 并发连接下达到 7.3 万 QPS；扩到 4 线程后 8.8 万 QPS。
+pidstat 显示 80% CPU 耗在内核态系统调用，4 线程时各线程 %wait 达 40%+，
+判断瓶颈为单机核数与 syscall 次数，而非架构问题。
+
+4 核 4G WSL2 Ubuntu 22.04 / TCP 长度前缀 echo，payload 5 字节 / 200 并发连接 / 7.3 万 QPS，单连接 RTT 约 16μs

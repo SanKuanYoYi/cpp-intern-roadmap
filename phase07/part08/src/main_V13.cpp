@@ -37,13 +37,20 @@ static void process_frames(TcpConnection *c, Buffer &in) {
 }
 
 // ══════════ main：只剩搭架子和业务 ══════════
-int main() {
+int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   // 客户端 close 后你 send，内核会发 SIGPIPE，默认动作是杀掉整个进程
   // 忽略它，让 write 返回 EPIPE（进而在 tryFlush 里走 handleClose）
 
-  EventLoop loop;                // ① 先有循环
-  TcpServer server(&loop, 8080); // ② 再有服务器（依赖 loop）
+  uint16_t port = 8080;
+  int numThreads = 4;
+  if (argc >= 2)
+    port = static_cast<uint16_t>(atoi(argv[1]));
+  if (argc >= 3)
+    numThreads = atoi(argv[2]);
+
+  EventLoop loop;                            // ① 先有循环
+  TcpServer server(&loop, port, numThreads); // ② 再有服务器（依赖 loop）
   // server 后声明 → 先析构
   server.setMessageCallback(process_frames); // ③ 装业务
   // 签名顺序跟 MessageCallback 对齐(c、in)可直接写名
@@ -67,10 +74,10 @@ ps -o nlwp,rss,cmd -C server
 # ./server 2> trace.log &
 [1] 8992
 
-grep '\[accept\]' trace.log | awk '{print $3}' | sort -u 
+grep '\[accept\]' trace.log | awk '{print $3}' | sort -u
 # tid=6985007743539308727
 
-grep '\[read\]'   trace.log | awk '{print $3}' | sort -u 
+grep '\[read\]'   trace.log | awk '{print $3}' | sort -u
 # tid=8994
 # tid=8995
 # tid=8996
