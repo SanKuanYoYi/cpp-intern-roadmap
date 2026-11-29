@@ -503,3 +503,11 @@ x.exchange(10);        // 换成 10，返回旧值
 x.compare_exchange_weak(expected, desired);   // CAS（无锁编程核心）
 
 
+35. std::multimap::equal_range 
+它能一次性返回指定键对应的所有元素的迭代器范围，是遍历某个键全部值的最推荐、最高效的方式。
+直接返回一个 std::pair，其中包含两个迭代器，精确标定了目标键的元素区间
+
+first (下界)：指向第一个键不小于 key 的元素（即 lower_bound(key)）。
+second (上界)：指向第一个键大于 key 的元素（即 upper_bound(key)）。
+这个区间是左闭右开的，刚好包含所有键等于 key 的元素。
+
