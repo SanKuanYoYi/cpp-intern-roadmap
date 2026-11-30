@@ -51,12 +51,13 @@ add_executable(server src/main_V14.cpp)
 target_link_libraries(server PRIVATE netlib)
 
 # ────────────────────────── 测试程序 ──────────────────────────
+enable_testing()
+
 # T13 的 eventloop_thread 测试
 add_executable(eventloop_thread_test test/eventloop_thread_test.cpp)
 target_link_libraries(eventloop_thread_test PRIVATE netlib)
 add_test(NAME eventloop_thread_test COMMAND eventloop_thread_test)
 
-enable_testing()
 add_test(NAME buffer_test COMMAND buffer_test)
 
 add_executable(timer_test test/timer_test.cpp)

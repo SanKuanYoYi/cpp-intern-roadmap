@@ -254,3 +254,146 @@ doPendingFunctors 永远在最后
 它可能销毁对象、关闭连接、改动 activeChannels_ 里的 Channel 状态。放最后，本轮的遍历都做完了，随便改
 
 nextTimeoutMs() 在 poll 之前	它算的就是“这次 poll 该睡多久”。放别处没有意义
+
+# timer_test.cpp
+EventLoop 规定："谁构造我，谁就必须跑我的 loop()。"
+
+┌──────────────────────────────────────────────────────────────────┐
+│  main 线程 (loop 线程)                                            │
+│                                                                  │
+│  EventLoop loop;          ← threadId_ = 主线程                    │
+│  TimerQueue tq(&loop);    ← assert: 主线程 ✅                     │
+│  loop.loop():                                                    │
+│    while (!quit_) {                                              │
+│      runOnce():                                                  │
+│        poll(nextTimeoutMs)         ← 睡,直到有事件/超时/被唤醒       │
+│        for ch: handleEvent()       ← 包括 wakeupChannel          │
+│        timeerQueue_.handleExpired() ← 内置定时器 (本测试不用)       │
+│        doPendingFunctors():                                      │
+│          执行 driver 投递的 tq.handleExpired()                     │
+│          执行 checker 投递的 tq.addTimer(...)                     │
+│    }                                                             │
+└──────────────────────────────────────────────────────────────────┘
+             ▲                              ▲
+             │ runInLoop                    │ runInLoop
+             │ (入队 + eventfd 唤醒)         │
+    ┌────────┴────────┐            ┌────────┴────────┐
+    │ driver 线程      │            │ checker 线程     │
+    │                  │            │                  │
+    │ while running:   │            │ case 1: addTimer │
+    │   runInLoop(     │            │ case 2: 周期     │
+    │     handleExpired│            │ case 3: cancel   │
+    │   )              │            │ case 4: 顺序     │
+    │   sleep 1ms      │            │ loop.quit()      │
+    └──────────────────┘            └──────────────────┘
+
+### 先看全景：为什么是"三线程"结构
+主线程                          driver 线程                  checker 线程
+   │                                │                            │
+   │  EventLoop loop;               │                            │
+   │  TimerQueue tq(&loop);         │                            │
+   │                                │                            │
+   │  loop.loop() ──阻塞在此─────────┼────────────────────────────┤
+   │    │                           │                            │
+   │    │ runOnce():                 │ 每 1ms 循环:               │ 跑四个 case:
+   │    │  poll()                    │  runInLoop(tq.handle       │  runInLoop(addTimer)
+   │    │  handleEvent()             │            Expired)        │  sleep 150/200ms
+   │    │  timeerQueue_              │                            │  读 atomic
+   │    │    .handleExpired() ◄──────┘                            │  loop.quit()
+   │    │  doPendingFunctors()   ◄───────────────────────────────┘
+   │    │
+   │    └─ 反复循环，直到 quit_
+   │
+   └─ loop.loop() 返回
+
+角色	干什么	为什么必须是它
+主线程	构造 EventLoop + 跑 loop.loop()	EventLoop 约定「构造线程 == loop 线程」，两件事必须在同一个线程
+driver 线程	每 1ms 投递 tq.handleExpired()	TimerQueue 不是内置 timeerQueue_，不会自动被 tick，必须有人"按时去看表"
+checker 线程	注册定时器 + sleep + 断言	主线程已经死在 loop() 里动不了，得有个旁人来测
+
+### ① 构造 —— 只在主线程动
+EventLoop loop;         // 主线程构造 → loop 记下 "我是主线程造的"
+TimerQueue tq(&loop);   // 也是主线程 → assert(loop_->isInLoopThread()) 通过
+
+### ② driver —— 定时器的"心跳"
+为什么需要 driver？ 因为 TimerQueue 到点后不会自己跳起来。
+它只是把"哪个 id 该触发了"算出来，真正"触发"这件事得靠人调用 handleExpired()。
+
+为什么用 runInLoop？因为 handleExpired() 内部有：
+// assert(loop_->isInLoopThread() && "handleExpired 必须在 loop 线程调用");
+runInLoop 的作用是：driver 线程只负责"下单"，真正的活交给 loop 线程做。
+
+### ③ Case 1 —— 一次性定时器
+t=0ms   checker: runInLoop(addTimer(cb, 100))
+        → 主线程执行 tq.addTimer → index_ 里多了 (t+100, id=1)
+t=100ms driver 的某一轮 tick: tq.handleExpired() 发现 (t+100) <= now
+        → 执行 cb → fired1 = true
+t=150ms checker 醒来: 读 fired1 → true ✅
+
+为什么 sleep 150ms 而不是 100ms？ 要留余量。定时器可能是 105ms 才触发
+（因为 driver 每 1ms 才看一眼，最坏有 1ms 误差 + 事件队列延迟）。150 = 100 + 50 余量，稳。
+
+atomic<bool> 为什么必要？ fired1 = true 写在主线程，fired1.load() 读在 checker 线程。
+没有 atomic 就是数据竞争，编译器可能缓存旧值、可能重排指令，结果不可预测。atomic 保证跨线程可见。
+
+### ④ Case 2 —— 周期定时器
+t=0ms    checker: addTimer(cb, 50, 50) → 首次 50ms 后触发,间隔 50ms
+t=50ms   触发 #1, count=1, 重插到 t=100
+t=100ms  触发 #2, count=2, 重插到 t=150
+t=150ms  触发 #3, count=3, 重插到 t=200
+t=200ms  checker 醒来, 读 count=3, cancel
+
+为什么断言 >= 3 而不是 == 4？
+边界处 t=200 那一轮可能刚到也可能没到
+定时器精度还受 driver 1ms 抖动影响
+用"下限"断言更稳：只要证明"确实在周期地跑"
+
+为什么最后要 cancel？ 否则 ~TimerQueue 会发现残留，打印警告"析构时仍有 1 个未取消的定时器"。
+
+为什么 id2 用 atomic？ addTimer 在主线程执行（通过 runInLoop），返回值 id2 = ... 
+也是在主线程写的。checker 线程要读它，所以必须 atomic。
+
+### ⑤ Case 3 —— 取消后不该触发
+addTimer 和 cancel 是同一个 runInLoop 里连着的。
+
+如果 cancel 实现有 bug（比如用了 index_.erase(expireMs) 而不是精确匹配 id），就会：
+删掉 index_ 里的条目 ✅
+但 active_ 里还留着 Timer → 变成"僵尸"
+之后 handleExpired 从 index_ 看不到它 → 永远不触发 → 反而碰巧 PASS
+
+这个 case 主要验证"cancel 之后真的不触发"。它测不出"僵尸定时器泄漏"。那个要靠 case 2 之后 ~TimerQueue 的残留警告来看。
+
+### ⑥ Case 4 —— 顺序，但故意乱注册
+t=0ms     三个定时器入表:
+          index_ = { t+10 → id2, t+20 → id3, t+30 → id1 }
+          (multimap 自动按时间排好)
+          
+t=10ms    handleExpired: 摘出 id2 → 执行 cb → o10 = ++seq = 1
+t=20ms    handleExpired: 摘出 id3 → 执行 cb → o20 = ++seq = 2
+t=30ms    handleExpired: 摘出 id1 → 执行 cb → o30 = ++seq = 3
+
+注册顺序是 30 → 10 → 20，但期望触发顺序是 10 → 20 → 30。这就在证明：
+TimerQueue 按 expireMs 排序触发，不依赖注册顺序。
+
+seq 是什么？ 一个共享计数器，用 ++seq 记录"第几个触发"。
+o10=1 意味着"10ms 那个第一个触发"。三个都对齐，就证明顺序对。
+
+### ⑦ 收尾 —— 干净地退出
+① checker 调 quit → loop_ 标记退出 → 主线程 runOnce 的 while 检查时退出
+② 主线程 loop.loop() 返回
+③ 主线程 checker.join() → 等 checker 线程彻底结束
+④ 主线程 running=false → driver 下轮循环条件不成立
+⑤ 主线程 driver.join() → 等 driver 结束
+⑥ main 返回 → 析构顺序: tq → loop (逆序)
+
+
+# 问题
+Q1 为什么 nextTimeoutMs() 在"没有定时器"时返回 -1，而不是 0 或某个大数？返回 0 会怎样？
+
+Q2 如果 1000 个连接每个都有一个 60 秒超时定时器，multimap 里就有 1000 个节点。每秒 handleExpired 要做什么操作？复杂度多少？和"每秒遍历 1000 个连接检查时间戳"相比，哪个好？在什么规模下会反过来？
+
+Q3 时间轮（timing wheel）在这个场景下比 multimap 好在哪？为什么 muduo 用 timerfd 而不用 epoll_wait 的 timeout 参数？
+
+Q4 你的定时器现在只在 loop 线程里 addTimer。如果从别的线程调 addTimer，会发生什么？需要加什么？
+
+Q5 如果回调里执行了 sleep(2)，会影响其他定时器的精度吗？为什么？怎么修？

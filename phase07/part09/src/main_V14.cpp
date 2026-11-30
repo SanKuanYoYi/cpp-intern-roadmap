@@ -67,19 +67,6 @@ python3 test_conn.py 1000
 
 ps -o nlwp,rss,cmd -C server
 # NLWP   RSS CMD
-# 5  6740 ./server
+# 5  6592 ./server
 */
 
-/*
-# ./server 2> trace.log &
-[1] 8992
-
-grep '\[accept\]' trace.log | awk '{print $3}' | sort -u
-# tid=6985007743539308727
-
-grep '\[read\]'   trace.log | awk '{print $3}' | sort -u
-# tid=8994
-# tid=8995
-# tid=8996
-# tid=8997
-*/

@@ -182,17 +182,3 @@ void TimerQueue::handleExpired() {
     index_.emplace(cur->second.expireMs, id); // 先改存储，再用新值建索引
   }
 }
-
-// 配合 timer_test.cpp
-uint64_t EventLoop::runAfter(int64_t delayMs, TimerCallback cb) {
-  if (isInLoopThread()) {
-    return timerQueue_.addTimer(std::move(cb), delayMs, 0);
-  }
-  // 跨线程：投递到 loop 线程再注册。
-  // 注意 id 无法同步返回给调用方 —— 这正是"addTimer 不适合跨线程"的根源。
-  // 跨线程场景应约定：id 由 loop 线程内的回调自己保存。
-  queueInLoop([this, delayMs, cb = std::move(cb)]() mutable {
-    timerQueue_.addTimer(std::move(cb), delayMs, 0);
-  });
-  return 0; // 0 = "我帮你投递了，但 id 拿不到"
-}
