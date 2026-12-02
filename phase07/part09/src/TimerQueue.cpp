@@ -108,7 +108,7 @@ int TimerQueue::nextTimeoutMs() const {
     return -1; // 没有定时器 → epoll_wait 无限阻塞（与 T15 行为一致）
 
   const int64_t diff = index_.begin()->first - nowMs();
-  if (diff < 0)
+  if (diff <= 0)
     return 0; // 已经过期 → 立刻醒
 
   // 防止 int64 → int 窄化溢出：
