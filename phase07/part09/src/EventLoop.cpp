@@ -15,7 +15,7 @@
 
 // ============ 构造：装门铃 ============
 EventLoop::EventLoop()
-    : threadId_(std::this_thread::get_id()), timeerQueue_(this) {
+    : threadId_(std::this_thread::get_id()), timerQueue_(this) {
   wakeupFd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   if (wakeupFd_ < 0) {
     throw std::runtime_error("eventfd failed");
@@ -50,14 +50,14 @@ void EventLoop::runOnce() {
   active_.clear();
 
   // ① 把"下一轮该睡多久"交给 epoll_wait
-  poller_.poll(timeerQueue_.nextTimeoutMs(), active_); // ← 门铃一响，这里就返回
+  poller_.poll(timerQueue_.nextTimeoutMs(), active_); // ← 门铃一响，这里就返回
   //                ^^^^^^^^^^^^^^^^^^^^^^ 原来是写死的 -1
 
   for (Channel *ch : active_)
     ch->handleEvent(); // 其中一个 ch 是 wakeupChannel_
 
   // ② poll 回来之后，处理所有到期定时器
-  timeerQueue_.handleExpired();
+  timerQueue_.handleExpired();
 
   doPendingFunctors(); // 整轮事件处理完才拆箱子
 }

@@ -49,7 +49,7 @@ private:
   EpollPoller poller_; // ② 最早构造、最后析构
   std::vector<Channel *> active_;
 
-  TimerQueue timeerQueue_; // ← 新增。必须是【值成员】，位置在 poller_ 之后
+  TimerQueue timerQueue_; // ← 新增。必须是【值成员】，位置在 poller_ 之后
 
   int wakeupFd_ = -1;                      // ④ 门铃 fd
   std::unique_ptr<Channel> wakeupChannel_; // ⑤ 依赖 poller_ 已就绪
