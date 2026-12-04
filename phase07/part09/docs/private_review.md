@@ -17,6 +17,24 @@ main 线程
      └─ runOnce() → poller_.poll(-1) → epoll_wait()
 
 
+# 读链
+epoll_wait 返回
+→ EpollPoller::poll：把 revents_ 非 0 的 Channel 放进 active_
+→ EventLoop::runOnce：遍历 active_，ch->handleEvent()
+→ Channel::handleEvent：看 revents_
+     └─ EPOLLIN → readCallback_()
+→ TcpConnection::handleRead
+     └─ while (true)
+          in_.readFd(fd, &err)
+          ├─ n > 0  → messageCallback_(this, in_)  // 可能多次
+          ├─ n == 0 → handleClose(); return
+          ├─ EAGAIN → break
+          └─ 其他   → handleClose(); return
+→ process_frames(in_, out_)
+     ├─ 不够一帧 → return，字节留在 in_
+     └─ 够一帧   → retrieve 后处理，继续循环
+
+
 
 # 模拟问题
 
@@ -38,7 +56,7 @@ main 线程
 <!-->
 自我介绍要回答三个问题——这是什么、解决什么问题、做到什么程度。而不是只说一遍"有什么零件"。
 <-->
-这是一个 C++17 写的 TCP 服务器，实现的是<主从 Reactor >架构：main loop 只负责 accept，把连接分给 4 个 IO 线程，每条连接的生命周期<固定在一个线程里>，所以连接内部完全无锁。 
+这是一个 C++17 写的 TCP 服务器，实现的是<主从 Reactor >架构：main loop 只负责 accept，把连接分给 4 个 IO 线程，每条连接的生命周期<固定在一个线程里>，所以<连接内部完全无锁>。 
 业务上它是一个带长度前缀协议的 echo 服务，我主要做了三块：基于 epoll ET 的事件循环、自研的 Buffer 和切包逻辑、以及跨线程任务投递。 
 规模大概 3000 行，压测< 200 并发连接 >下 7.3 万 QPS，4 线程 8.8 万。
 
