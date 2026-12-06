@@ -16,6 +16,16 @@ main 线程
 └─ loop.loop();
      └─ runOnce() → poller_.poll(-1) → epoll_wait()
 
+### 要点
+1. EventLoop 不是一个，是每个线程一个。
+2. acceptChannel_ 不是构造函数创建的，是 TcpServer::start() 里才创建的
+   客户端连接时发生的是它的回调 handleAccept 被执行
+3. TcpConnection 是 handleAccept 收到客户端之后才创建的，但启动阶段它还不存在
+4. start() 不创建连接。
+   start() 只做两件事：起线程池、创建 acceptChannel_ 并 enableReading()。
+   客户端连上来后，base 线程的 handleAccept() 里 accept4 才拿到 fd、创建 TcpConnection
+   连接是在 base 线程创建，再 ioLoop->runInLoop([raw]{ raw->start(); }) 交给 sub。
+
 
 # 读链
 epoll_wait 返回
@@ -34,6 +44,66 @@ epoll_wait 返回
      ├─ 不够一帧 → return，字节留在 in_
      └─ 够一帧   → retrieve 后处理，继续循环
 
+## 要点
+1. events_：我关注什么。enableReading() 把 EPOLLIN 写进 events_，然后 epoll_ctl 告诉内核。
+2. revents_：内核这次实际告诉我发生了什么。epoll_wait 返回后由 EpollPoller::poll 填进每个 Channel。
+3. active_：这次 revents_ 非 0 的 Channel* 列表。
+4. readFd 返回 0 不是“正好读完”，是对端关闭连接（FIN）
+5. handleAccept 每来一个新连接，复制一份 messageCallback_ 。所以每个连接都能拿到同一个业务函数。
+
+
+# 写回链
+send(data)
+ ├─ if (closed_) return
+ ├─ out_.append(data)
+ └─ tryFlush()
+      while (out_.readableBytes() > 0)
+        n = write(fd, out_.peek(), out_.readableBytes())
+        ├─ n > 0        → out_.retrieve(n); continue
+        ├─ n == 0       → enableWriting(); return   // 防御
+        ├─ EAGAIN       → enableWriting(); return   // 数据留在 out_
+        ├─ EINTR        → continue
+        └─ 其他错误      → forceClose(); return
+      循环结束（out_ 空）
+        └─ if (isWriting()) disableWriting()
+
+## 要点
+1. append 保证数据不会丢，tryFlush 只负责尽力发。out_ 是“待发队列”，不是“已经发出去”。
+   write 是非阻塞的，可能只写一部分，也可能直接 EAGAIN；
+   send(data) 的 data 可能是临时对象，函数一返回就没了；
+   先把全部数据复制进 out_（归连接所有），tryFlush 只负责“能发多少发多少”，没发完的下次接着发。
+2. write：-1 && EAGAIN 说明内核发送缓冲区满了，一个字节都没写进去	
+   out_ 里还有货，但内核暂时不收。要先订阅 EPOLLOUT，等内核能收了再调 handleWrite → tryFlush。
+
+
+# 关闭链
+
+## 要点
+1. removeConnection() 是 handleClose() 里 ConnCloseCallback_(this) 的回调 
+   handleClose() 运行在连接所属的 sub loop 线程
+   直接 conns_.erase(fd)——那会让 io 线程去改 base 线程的 map。
+2. loop_->queueInLoop([this, fd] { conns_.erase(fd); });
+   这里的 loop_ 是 base loop。这个 lambda 最终在 base 线程的 doPendingFunctors() 里执行。
+   conns_ 归 TcpServer 对象所有，但它的线程域只有 base loop。
+3. 先摘 epoll，再关闭 fd
+
+
+# 结构链
+
+## 要点
+1. TcpConnection/Channel/Buffer 不是“纯 sub 对象”，是 base 构造 → io 使用 → base 销毁。         
+   EventLoopThread 则是跨边界对象。
+2. 心跳在 base 线程遍历 conns_，会在 base 线程调 conn->send()，
+   而 send() 会改 out_、可能 enableWriting() 改 Channel::events_——这些属于 io 线程
+   base 线程只负责“挑连接”，对每个连接向它自己的 ioLoop->runInLoop(...) 投递发送任务
+   或把心跳定时器直接挂在每个连接自己的 ioLoop 里。
+3. 声明顺序 threadPool_ 在前、conns_ 在后，就是为了让 conns_ 先死
+   如果 threadPool_ 先析构：子线程退出 → 子线程栈上的 EventLoop/EpollPoller 析构 → 
+   然后 conns_ 析构 → ~TcpConnection → channel_.disableAll() → 访问已经销毁的 poller → UAF
+4. 只有两处跨线程，而且都走 functor 投递。
+   base → io：runInLoop(start)
+   io → base：queueInLoop(erase)
+   
 
 
 # 模拟问题

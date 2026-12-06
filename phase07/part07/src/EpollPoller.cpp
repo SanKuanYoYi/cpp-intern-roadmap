@@ -21,9 +21,9 @@ EpollPoller::~EpollPoller() {
 
 void EpollPoller::update(Channel *ch) {
   struct epoll_event ev{};
-  ev.events = ch->events(); // ① 读 Channel 的"我想关注什么"
-  ev.data.ptr = ch;         // ② 存对象指针，不是 fd
-  int fd = ch->fd();        // ③ 读 fd 给 epoll_ctl 用
+  ev.events = ch->events() | EPOLLET; // ① 读 Channel 的"我想关注什么"
+  ev.data.ptr = ch;                   // ② 存对象指针，不是 fd
+  int fd = ch->fd();                  // ③ 读 fd 给 epoll_ctl 用
 
   if (ch->events() == 0) { // ④ 没有关注事件 → 直接摘
     remove(ch);
