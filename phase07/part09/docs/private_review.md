@@ -103,7 +103,47 @@ send(data)
 4. 只有两处跨线程，而且都走 functor 投递。
    base → io：runInLoop(start)
    io → base：queueInLoop(erase)
+
+
+# 卡片
+
+<!-->
+## 卡片：
+- 现象：
+- 我原来以为：
+- 证据：
+- 结论/修复：
+- 还能怎么讲：
+<-->
+
+## 卡片：EPOLLET 丢失
+- 现象：grep 找不到 epollet
+- 我原来以为：封装 channel 和 epollpoller 之后用的是 et
+- 证据：channel 里获取 events 没有加上 et，其他地方也没有
+- 结论/修复：小实验证明 et/lt 不一样，EpollPoller::update 里 ev.events = ch->events() | EPOLLET
+- 还能怎么讲：et 和 lt 的对比和搭配
+
+## 卡片：跨线程 start 被 abort
+- 现象：直接在 mianloop 的 tcpserver::handleaccept 调用连接的 channel::start 跨线程连接运行非法
+- 我原来以为：跨线程连接无伤大雅
+- 证据：被 ioloop 的 channel::update 添加检查逻辑 isinloopthread 检测到并 abort 
+- 结论/修复：runinloop 检查逻辑 当前线程就是 loop 线程 → 直接执行；不是 → queueInLoop + wakeup
+- 还能怎么讲：不同线程同时读写 events 和 revents 相互更新导致 ub
+
+## 卡片：write 完成 ≠ 连接关闭
+- 现象：tryFlush 末尾的 disableWriting() 改成 handleClose()，客户端收到第一条回显后连接断，第二条发不出去
+- 我原来以为：out_ 写空 = 这次交互结束 = 可以关连接
+- 证据：write 完成只说明 out_ 空了；连接关闭应该是 readFd 返回 0（FIN）或错误
+- 结论/修复：写完 disableWriting() 退订 EPOLLOUT；关闭走 handleClose 链
+- 还能怎么讲：写完成 / 读 0 是两条独立事件线
    
+## 卡片：write 可能只写一部分
+- 现象：一次 write 返回值小于 out_.readableBytes()，剩余数据还在 out_。
+- 我原来以为：write 要么全写，要么失败。
+- 证据：非阻塞 socket 的发送缓冲区有限，write 返回 n < 请求长度。
+- 结论/修复：out_.retrieve(n) 后继续循环；EAGAIN 就 enableWriting() 等 EPOLLOUT；写空再 disableWriting()。
+- 还能怎么讲：out_ 是待发队列，write 是“能搬多少搬多少”。
+
 
 
 # 模拟问题
