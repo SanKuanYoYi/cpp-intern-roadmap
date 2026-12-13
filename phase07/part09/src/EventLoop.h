@@ -4,6 +4,7 @@
 #include "TimerQueue.h"
 
 #include <atomic>
+#include <cassert>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -38,6 +39,10 @@ public:
   void updateChannel(Channel *ch) { poller_.update(ch); }
   void removeChannel(Channel *ch) { poller_.remove(ch); }
   // EventLoop::removeChannel 在 T12 变成了死代码
+
+  uint64_t runAfter(int64_t delayMs,
+                    TimerCallback cb); // 多少毫秒后执行一次回调
+  void cancelTimer(uint64_t id);       // 取消定时器
 
 private:
   void doPendingFunctors();

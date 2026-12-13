@@ -1,3 +1,5 @@
+# 参考
+
 【0:00 – 0:30】是什么（30 秒）
 “这是我用 C++17 从裸 socket 一路写起来的一个 TCP 服务器。
 架构是主从 Reactor：一个 main 线程专门 accept，N 个 IO 线程各自跑一个 epoll_wait，连接按 round-robin 分给 IO 线程，之后这条连接的所有事件都只在它那一个线程里处理。
@@ -33,3 +35,37 @@
 更关键的是 80% 的 CPU 耗在内核态。所以瓶颈不是我的代码——是 read/write 的 syscall 次数和协议栈拷贝。这也是我下一步想优化的方向：io_uring，或者 SO_REUSEPORT 多进程。”
 
 （结束。不要加“大概就是这样”。停住，等提问。）
+
+# 顺讲稿
+
+这是一个 C++17 高性能主从 Reactor 服务器。
+有一个 mainLoop，负责 accept 和分配连接；有多个 subLoop，负责连接的 IO 业务。
+每个连接固定在一个 loop/线程内，连接内无锁；
+跨线程只需要 main 向 io 投递 start、io 向 main 投递 erase 两处 functor。
+
+读数据采用 EPOLLET 边缘触发模式：同一批数据只产生一次边沿通知，不是“一辈子只通知一次”，
+所以一次 EPOLLIN 里必须循环读到 EAGAIN，把数据读干净。
+协议采用长度前缀：数据帧中先说明帧长度 len，并检查非法长度、半包/粘包情况，再对照 len 收 body 主体。
+Buffer 使用读写指针，并带栈区备用读等设计。
+
+服务器启动后，mainLoop 先构造 EventLoop 和 TcpServer，完成各自构造函数。
+TcpServer 构造时创建 listenFd_ 和 threadPool_ 对象；
+随后调用 server.start()，其中 threadPool_->start() 才真正创建 N 个 EventLoopThread 并起线程，各 subLoop 开始 loop 阻塞等待事件。
+之后 TcpServer 创建 acceptChannel、绑定回调并 enableReading，最后 mainLoop 调用 loop() 开始处理事件。
+
+对于一个连接，mainLoop accept 之后，handleAccept 创建 TcpConnection 实体并绑定回调，再跨线程投递给 subLoop。
+subLoop 响应 TcpConnection::start()：enableReading 更新读事件，并挂 60 秒空闲定时器；
+每读到数据就 cancel 并重新 add 定时器；超时 forceClose；handleClose 里 cancel 定时器。
+然后进入 handleRead 读回调处理，循环读，交给同一指向的 processFrames 处理；打包完再 send：先放到 out 里，后 tryFlush 发，循环写出。
+之后如果出错/FIN 就 forceClose 关闭连接，调用关闭回调 removeConnection 登记到队列，一轮结束后执行关闭链。
+
+曾遇到过以为开的是 ET 模式，结果从封装了 Channel 和 TcpConnection 之后忘了修改；
+grep 找不到之后证实，然后进行了 ET/LT 下的循环读/非循环读，理解了两者的逻辑和区别，
+最后在 EpollPoller::update() 里补上 EPOLLET：
+// ev.events = ch->events() | EPOLLET;
+不是在“获取连接的事件时”补，而是在 EpollPoller::update() 设置事件时补。
+
+单线程 200 并发连接下有 7.3 万 QPS，扩展至四线程有 8.8 万 QPS，提升 20%+。
+主要受到压测端和服务器端同机、IO 读/写系统调用开销、负载可能不均匀等影响；
+sub loop 有 42% 时间拿不到 CPU；单连接只能吃一个 sub loop，所以 4 线程对单连接没有帮助。
+主从 Reactor 的主要收益是把不共享逻辑隔离，连接内无锁，生命周期和职责区域清晰。

@@ -106,3 +106,14 @@ void EventLoop::handleWakeup() {
   ssize_t n = read(wakeupFd_, &value, sizeof value);
   static_cast<void>(n);
 }
+
+uint64_t EventLoop::runAfter(int64_t delayMs, TimerCallback cb) {
+  assert(isInLoopThread() &&
+         "EventLoop::runAfter 必须在 EventLoop 所属线程调用");
+  return timerQueue_.addTimer(std::move(cb), delayMs, 0);
+} // ← 新增
+void EventLoop::cancelTimer(uint64_t id) {
+  assert(isInLoopThread() &&
+         "EventLoop::cancelTimer 必须在 EventLoop 所属线程调用");
+  timerQueue_.cancel(id);
+} // ← 新增

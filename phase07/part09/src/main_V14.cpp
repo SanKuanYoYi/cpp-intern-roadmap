@@ -70,3 +70,14 @@ ps -o nlwp,rss,cmd -C server
 # 5  6592 ./server
 */
 
+
+/*
+一个最普通的合法帧：
+部分	字节
+长度头	00 00 00 04
+body	70 69 6e 67（p i n g）
+完整帧	00 00 00 04 70 69 6e 67
+
+Shell 一行版：
+printf '\x00\x00\x00\x04ping' | nc 127.0.0.1 8080 | xxd
+*/

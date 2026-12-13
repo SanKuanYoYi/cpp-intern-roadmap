@@ -128,7 +128,8 @@ buffer（缓冲区）：真正存储元素的连续小块内存，大小由 __de
 map 本身是动态数组，扩容时只复制指针，不复制元素，且按倍数增长，摊还 O(1)。
 
 ### 15. `priority_queue` 底层是什么？
-底层默认是 std::vector + 堆算法，即二叉堆（默认大顶堆）
+底层默认是 std::vector + 堆算法，即二叉堆（默认大顶堆）.
+只能取堆顶，不能遍历，push/pop 都是 O(log n)
 
 ### 16. `std::string` 的 SSO 是什么？
 SSO = Small String Optimization（短字符串优化）

@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <string>
+#include <sys/types.h>
 #include <utility>
 
 class EventLoop;
@@ -54,4 +55,10 @@ private:
   void handleClose(); // FIN/对端挂 → 标记 + 通知
   void handleError(); // EPOLLERR → forceClose()
   void tryFlush();    // 把 out_ 尽量写完（handleWrite 和 send 共用）
+
+  void refreshIdleTimer();  // 读到数据就刷新定时器（延迟关闭）
+  void handleIdleTimeout(); // 定时器到期 → forceClose()
+
+  static constexpr int64_t kIdleTimeoutMs = 60 * 1000; // 60 秒没动静就关
+  uint64_t IdleTimerId_ = 0;                           // 0 永远是无效句柄
 };

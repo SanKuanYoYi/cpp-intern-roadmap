@@ -511,3 +511,7 @@ first (下界)：指向第一个键不小于 key 的元素（即 lower_bound(key
 second (上界)：指向第一个键大于 key 的元素（即 upper_bound(key)）。
 这个区间是左闭右开的，刚好包含所有键等于 key 的元素。
 
+
+36. epoll 源码三点：epitem __ / rdllist __ / ET __
+先摘除，再取事件；LT 还就绪就放回去，所以下次立刻返回；ET 不放回，只能等新事件回调再挂进链表。
+这就是为什么 ET 下没读到 EAGAIN 的剩余数据会一直躺在内核缓冲区里

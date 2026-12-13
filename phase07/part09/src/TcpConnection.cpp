@@ -23,6 +23,8 @@ void TcpConnection::start() {
   if (closed_)
     return; /*★ 已关闭的连接不要再订阅*/
   channel_.enableReading();
+
+  refreshIdleTimer();
 }
 
 void TcpConnection::send(const std::string &data) {
@@ -76,8 +78,12 @@ void TcpConnection::handleRead() {
 
       if (messageCallback_)
         messageCallback_(this, in_); // 交给业务切包
+
       if (closed_)
         return; // ⚠️ 关键
+
+      refreshIdleTimer(); // 读到数据就刷新定时器（延迟关闭）
+
       continue; // ET：继续读
     }
 
@@ -104,8 +110,15 @@ void TcpConnection::handleWrite() {
 
 void TcpConnection::handleClose() {
   if (closed_)
-    return;              // ① 防重复：同一轮可能被调 2~3 次
-  closed_ = true;        // ② 标记：从此刻起 send() 无效
+    return; // ① 防重复：同一轮可能被调 2~3 次
+
+  closed_ = true; // ② 标记：从此刻起 send() 无效
+
+  if (IdleTimerId_ != 0) {
+    loop_->cancelTimer(IdleTimerId_);
+    IdleTimerId_ = 0;
+  }
+
   channel_.disableAll(); // ③ 退订：让 epoll 立刻忘掉我（可选但推荐）
   if (ConnCloseCallback_)
     ConnCloseCallback_(this); // ④ 只通知，不自杀
@@ -114,3 +127,28 @@ void TcpConnection::handleClose() {
 void TcpConnection::handleError() { forceClose(); }
 
 void TcpConnection::forceClose() { handleClose(); }
+
+void TcpConnection::refreshIdleTimer() {
+  if (closed_)
+    return; // ⚠️ 必须加
+
+  if (IdleTimerId_ != 0)
+    loop_->cancelTimer(IdleTimerId_);
+
+  IdleTimerId_ =
+      loop_->runAfter(kIdleTimeoutMs, [this] { handleIdleTimeout(); });
+
+  std::fprintf(stderr, "[idle] reset id=%llu\n",
+               static_cast<unsigned long long>(IdleTimerId_));
+}
+
+void TcpConnection::handleIdleTimeout() {
+  if (closed_)
+    return; // ⚠️ 必须加
+
+  IdleTimerId_ = 0; // 先清掉句柄，避免回调里又刷新定时器
+
+  std::fprintf(stderr, "[idle] timeout\n");
+
+  forceClose();
+}

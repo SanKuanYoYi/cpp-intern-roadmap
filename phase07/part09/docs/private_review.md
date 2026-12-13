@@ -144,6 +144,48 @@ send(data)
 - 结论/修复：out_.retrieve(n) 后继续循环；EAGAIN 就 enableWriting() 等 EPOLLOUT；写空再 disableWriting()。
 - 还能怎么讲：out_ 是待发队列，write 是“能搬多少搬多少”。
 
+## 卡片：addTimer / cancel / reset 的时机 
+TcpConnection 构造函数是在 base 线程里跑的（handleAccept 里 make_unique）。
+如果在构造函数里 addTimer，TimerQueue::addTimer 的 assert(loop_->isInLoopThread()) 
+会直接 abort。
+正确位置是 TcpConnection::start() 里 addTimer
+
+活动时（读到数据）→ cancel 旧定时器 + 重新 add，这是 reset。
+过期时 → 不是 reset，是 forceClose() 关闭连接。
+
+handleClose() 里要取消定时器，不是 wakeup
+
+## 卡片：捕获 this 不是“天然安全”
+TimerQueue::handleExpired 里 active_.find(id) 只能证明定时器还在，不能证明连接对象还活着。
+如果连接已经析构、但定时器没 cancel，回调里的 this 就是悬空的。
+
+安全的前提是：
+所有正常关闭路径都经过 handleClose()，在 ioLoop 里先 cancelTimer，
+再让 base 线程 conns_.erase 析构对象。
+这样定时器一定先死，this 不会在析构后还被回调。
+
+## 卡片：空闲连接 60 秒
+- 现象：连接建立后无数据，到点自动关闭；每次读到数据都会重置。
+- 我原来以为：定时器该挂在 TcpServer 上。
+- 证据：日志 reset id=1..6；最后一帧后 5 秒触发 timeout。
+- 结论/修复：TcpConnection 持 TimerId；start 时 add，读到数据 cancel+add，handleClose cancel；超时 forceClose。
+- 还能怎么讲：定时器属于连接的生命周期，不属于 server；捕获 this 的安全前提是“close 一定先 cancel”。
+
+## 卡片：“理论 4 倍”只是上限，实际受三件事压着
+bench 和 server 同机 4 核：bench 自己也在抢 CPU，sub loop 是 runnable 但排不到核，不是“在 epoll_wait 里闲着”。
+echo 是系统调用密集型：每帧至少 read + write 两次 syscall，内核网络栈的成本不会随线程数线性下降。
+单连接只能吃一个 sub loop：如果压测是单连接，4 线程本来就不会提升；只有多连接且分散到多个 sub loop，才有并行度。
+
+## 卡片：主从 Reactor 的真正收益
+把“共享”变成“不共享”
+一条连接固定在一个 loop/线程，连接内的 Buffer、Channel、closed_、读写状态都不需要锁；
+跨线程只有两处：base→io 的 start、io→base 的 erase，都用 functor 投递。
+
+代价：
+单连接只能用一个核，热点连接会压死一个 sub loop。
+round-robin 分配不看负载，可能不均。
+收益是“无锁 + 可推理”，不是 QPS 线性扩展。
+
 
 
 # 模拟问题
