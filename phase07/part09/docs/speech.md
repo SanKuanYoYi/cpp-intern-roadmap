@@ -53,7 +53,7 @@ TcpServer 构造时创建 listenFd_ 和 threadPool_ 对象；
 随后调用 server.start()，其中 threadPool_->start() 才真正创建 N 个 EventLoopThread 并起线程，各 subLoop 开始 loop 阻塞等待事件。
 之后 TcpServer 创建 acceptChannel、绑定回调并 enableReading，最后 mainLoop 调用 loop() 开始处理事件。
 
-对于一个连接，mainLoop accept 之后，handleAccept 创建 TcpConnection 实体并绑定回调，再跨线程投递给 subLoop。
+对于一个连接，mainLoop accept 之后，handleAccept 创建 EpollPoller 实体并绑定回调，再跨线程投递给 subLoop。
 subLoop 响应 TcpConnection::start()：enableReading 更新读事件，并挂 60 秒空闲定时器；
 每读到数据就 cancel 并重新 add 定时器；超时 forceClose；handleClose 里 cancel 定时器。
 然后进入 handleRead 读回调处理，循环读，交给同一指向的 processFrames 处理；打包完再 send：先放到 out 里，后 tryFlush 发，循环写出。

@@ -80,6 +80,11 @@ g++ -O2 -std=c++17 -pthread test/bench.cpp -o build/bench
 ./build/bench 127.0.0.1 8080 200 10    # 200 连接压 10 秒
 ```
 
+```bash
+printf '\x00\x00\x00\x04ping' | nc 127.0.0.1 8080 | xxd
+# 期望：00000004 70696e67
+```
+
 ## 压测
 
 机器：`<CPU 型号>` / `<核数>` 逻辑核 / `<内存>` / WSL2 / loopback（bench 与服务端同机）
@@ -132,3 +137,12 @@ phase07/
 | **`multimap` 而非堆** | 需要精确取消（连接关闭要撤定时器），堆删不掉中间元素 |
 | **`eventfd` 而非 pipe** | 8 字节计数器天然合并多次唤醒，一个 fd 即可 |
 | **`shared_ptr` + `weak_ptr`** | 回调执行期间连接不会自我销毁，从根本上消除 UAF |
+
+
+## 已知边界 / TODO 
+- 仅支持 Linux epoll；没有跨平台。
+- 协议只有长度前缀 echo；没有 HTTP / TLS。
+- 单连接只能用一个 sub loop；round-robin 不看负载，热点连接会压满一个核。
+- 定时器用 multimap，O(log n)；连接数极大时可考虑时间轮。
+- 压测是 bench 与 server 同机 4 核，数字不能直接横向比较。
+- 正常 close 路径是安全的，但 server shutdown 时 conns_ 在 base 线程批量析构、定时器可能还挂着——要彻底安全需要 weak_ptr 或保证先 close 再析构。

@@ -186,6 +186,30 @@ echo 是系统调用密集型：每帧至少 read + write 两次 syscall，内�
 round-robin 分配不看负载，可能不均。
 收益是“无锁 + 可推理”，不是 QPS 线性扩展。
 
+## 卡片：threadPool_->start() 在 acceptChannel_->enableReading() 之前
+是为了防止 listenfd 先可读、handleAccept 里 getNextLoop() 时 loops_ 是空的，
+退化成 baseLoop，所有连接又跑回 main 线程。
+
+## 卡片：“写完 disableWriting 是因为会一直空转”——这是 LT 下的说法
+ET，不会每轮都通知。更准确说：
+退订 EPOLLOUT，告诉 epoll 我不再关心写事件，避免多余通知、状态干净；LT 下才会空转。
+
+## 卡片：主线程每 10 秒遍历所有连接发心跳
+心跳在 base 线程，conns_ 的删除也是排队回 base 的 doPendingFunctors，不会在遍历中间执行；map 本身安全。
+真正坏的是：你在 base 线程拿 TcpConnection* 去调 conn->send()。
+send() 会改 out_、可能 enableWriting() 改 Channel::events_——这些是 io 线程的私有状态。
+加锁 conns_ 救不了；拷贝一份裸指针也救不了（对象可能已经死了）
+
+修法：base 只负责点名；对每个连接 ioLoop->runInLoop([...]{ conn->send(heartbeat); })，
+并用 weak_ptr/连接 id 保证生命周期；或者给每个连接在自己的 ioLoop 里挂 10 秒定时器。
+
+## 卡片：handleClose 定时器回调捕获 this 的安全前提
+如果 handleClose 不 cancel，连接析构后定时器才触发，回调里的 this 就是悬空的。
+TimerQueue 里 active_.find(id) 只能证明定时器还在，不能证明对象还活着。
+
+安全前提：handleClose 在 ioLoop 里先 cancelTimer，再让 base 的 conns_.erase 析构对象；
+handleIdleTimeout 里先把 idleTimerId_ = 0 再 forceClose，避免重复 cancel。
+
 
 
 # 模拟问题
