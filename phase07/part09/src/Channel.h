@@ -54,7 +54,10 @@ public:
   void handleEvent();
 
 private:
-  void update() { loop->updateChannel(this); }
+  void update() {
+    assert(loop->isInLoopThread() && "Channel::update 必须在 loop 线程调用");
+    loop->updateChannel(this);
+  }
 
   EventLoop *loop;
   int fd_;

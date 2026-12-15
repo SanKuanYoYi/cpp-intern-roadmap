@@ -210,6 +210,12 @@ TimerQueue 里 active_.find(id) 只能证明定时器还在，不能证明对象
 安全前提：handleClose 在 ioLoop 里先 cancelTimer，再让 base 的 conns_.erase 析构对象；
 handleIdleTimeout 里先把 idleTimerId_ = 0 再 forceClose，避免重复 cancel。
 
+## 卡片：TIME_WAIT 不可缩短	
+2MSL 不可改；SO_REUSEADDR 只管 bind；tcp_tw_reuse 只对客户端
+
+## 卡片：半包靠切包发现	
+半包不会触发事件，靠定时器/心跳超时
+
 
 
 # 模拟问题

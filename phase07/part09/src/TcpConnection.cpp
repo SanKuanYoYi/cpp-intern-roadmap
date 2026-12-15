@@ -28,6 +28,7 @@ void TcpConnection::start() {
 }
 
 void TcpConnection::send(const std::string &data) {
+  assert(loop_->isInLoopThread() && "send 必须在连接的 io 线程调用");
   if (closed_)
     return; // ⚠️ 必须加
   out_.append(data);
