@@ -271,3 +271,63 @@ process_frames 先检查 readable >= 4，不够就返回 true 等更多数据；
 更好的设计是每个 IO loop 自己维护一份连接列表：accept 时把连接注册到目标 loop 的列表里，关闭时移除，然后每个 loop 的 TimerQueue 各自挂一个 1 秒周期定时器，只遍历本 loop 的连接。 
 这样零跨线程、零锁，代价是每个 loop 多一个容器。 
 还要加一条：out_ 超过高水位线（比如 4MB）的连接跳过或直接断开，防止慢客户端把内存吃光。
+
+## 空闲连接
+### 1
+定时器挂在 TcpConnection 还是 TcpServer？为什么？
+### 2
+什么时候 addTimer？什么时候 cancel + 重新 addTimer（reset）？读事件、写事件、连接关闭分别怎么处理？
+### 3
+TcpConnection 怎么拿到 TimerQueue？是给 EventLoop 加 runAfter / cancelTimer 门面，还是暴露 timerQueue()？
+### 4
+超时回调捕获 this 安全吗？如果连接先析构、定时器后触发，怎么防 UAF？
+### 5
+addTimer / cancel 在哪个线程执行？需要 runInLoop 吗？
+
+## 压测
+### 1
+单线程 7.3 万 QPS、4 线程 8.8 万，为什么不是 4 倍？
+### 2
+文档说“bench 和 server 共享 4 核，sub loop 有 42% 时间拿不到 CPU”，这句话具体怎么解释这 20% 的提升？
+### 3
+如果 server 独占 2 核、bench 在另一台机器，为什么预期是 1.5–1.8 倍，而不是 4 倍？
+### 4
+主从 Reactor 的真正收益，如果不是 QPS，那是什么？
+### 5
+面试官问“你这个服务器 QPS 多少”，你怎么回答才不虚？
+
+## 模拟
+### 1
+TcpServer::start() 里为什么 threadPool_->start() 必须在 acceptChannel_->enableReading() 之前？反过来会怎样？
+### 2
+conns_ 为什么不需要锁？如果加“主线程每 10 秒遍历所有连接发心跳”，会破坏哪个不变量？怎么修？
+### 3
+ET 模式下 handleRead 为什么必须循环读到 EAGAIN？如果只读一次，1MB 数据会发生什么？
+### 4
+tryFlush() 里 write 返回 EAGAIN，和返回一个小于 readableBytes() 的正数，分别怎么处理？写完为什么 disableWriting()？
+### 5
+空闲 60 秒定时器挂在 TcpConnection 还是 TcpServer？handleClose 里为什么要 cancel？捕获 this 的安全前提是什么？
+
+## 线程
+### 1 
+EventLoopThread 的构造函数在哪个线程运行？EventLoop 为什么必须在 threadFunc() 里构造，不能在 EventLoopThread 的构造函数里构造？
+### 2
+startLoop() 为什么要用条件变量等 loop_ 非空？如果直接 return loop_ 会怎样？
+### 3
+startLoop() 返回后，子线程在做什么？主线程拿到的 EventLoop* 指向的对象在栈上还是堆上？它什么时候析构？
+### 4
+EventLoopThreadPool::getNextLoop() 为什么可以无锁做 next_++？如果从别的线程调会怎样？numThreads == 0 为什么必须退化成 baseLoop_？
+### 5
+EventLoopThread 析构时 loop->quit() 和 thread_.join() 的顺序为什么不能反？
+
+## 读写
+### 1
+Buffer 的 readIndex_ / writeIndex_ 各表示什么？retrieve(n) 为什么只改 readIndex_，不把数据往前 memmove？
+### 2
+readFd 为什么用 readv 两块 iovec？为什么不直接 read 一次？vec[0] 和 vec[1] 分别是什么？
+### 3
+readFd 返回 >0、0、-1/EAGAIN 时，handleRead 分别怎么处理？
+### 4
+process_frames 里为什么先 in.peek() 读长度，之后还要 retrieve(4 + len)？如果先 retrieve(4) 再 peek() 会怎样？半包时剩在 in_ 的字节下次怎么继续？
+### 5
+Buffer 的 ensureWritableBytes / makeSpace 大概做什么？为什么预留 kCheapPrepend = 8？
