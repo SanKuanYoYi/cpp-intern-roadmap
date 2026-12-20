@@ -238,6 +238,9 @@ C++17 用 lambda + std::apply 替代 std::bind——那个版本能正确完美�
 bind 版是"能跑、能面试、够用"的经典写法。
 
 ## 为什么 packaged_task 要包成 shared_ptr
+std::packaged_task 是标准库模板，用函数签名作模板参数，不是用类型。
+<R()> 是函数类型 R(void)：表示"一个无参、返回 R 的可调用对象"。
+
 std::packaged_task<R()> 是 move-only 类型（拷贝构造函数被删除了）。为什么？
 因为它持有 promise/future 的共享状态，拷贝它就意味着复制一份 future 语义，没意义。
 
@@ -282,6 +285,8 @@ return fut;
 packaged_task::get_future() 只能调一次，调两次会抛 future_error（future_already_retrieved）。
 
 入队意味着所有权转移，worker 可能立刻执行并销毁它
+worker 可能在 get_future() 之前就已经执行了 set_value()，两个线程同时触碰 promise 的内部字段 → 数据竞争，未定义行为。
+
 一旦入队，worker 可能立刻把任务跑完。如果跑完了你才 get_future，虽然 C++ 标准允许
 （get_future 在 task 执行后、reset 前仍然可以调），但逻辑上就绕了一圈：
 任务已经跑完你可能都不知道结果存哪了——因为 future 得先拿到手才知道去哪个 future 读。
@@ -509,3 +514,141 @@ mutex 不仅是保护数据，还保护了"检查谓词 + 进入等待"这个复
 真正的绝对安全做不到——对象析构期间使用是 UB，线程池无法在所有情况下检测。
 
 生产级线程池通常不把关闭逻辑全塞进析构，而是提供显式接口
+
+
+# 第五部分：异常处理、边界情况与完整测试
+
+## hardware_concurrency() 返回 0 的坑
+它主要用来返回一个 unsigned int 值，表示系统上可以同时执行不阻塞线程的 大概数量。
+std::thread::hardware_concurrency() 只是建议值，标准明确说它可能返回 0
+
+返回 0 的后果：workers_.reserve(0) 没问题，但循环 for (size_t i = 0; i < 0; ++i) 
+一个 worker 都不创建 → 线程池创建成功但永远不干活 → submit 的任务永远卡在队列里，future.get() 永远阻塞。
+兜底：if (n == 0) n = 1;——至少保证有 1 个 worker。
+
+用 hardware_concurrency() 做默认值不是绝对最优。生产环境常见做法是"2×核数"
+（因为任务可能 IO 阻塞，多留线程），或者干脆要求用户显式传。
+也可以考虑 std::max(1u, std::thread::hardware_concurrency())
+
+## submit 在停止后调用的两种设计
+行为：直接抛异常，调用方拿不到 future。
+另一种设计：返回一个"已携带异常"的 future
+
+C++ 惯例：能进 future 的异常尽量进 future。这样调用方只在一处 get() 处理所有错误
+但：submit 抛异常也有道理——你根本没"成功提交一个任务"，谈不上"任务失败"。
+
+## 任务本身抛异常 → 走 future，不影响 worker
+关键问题：worker 里 task() 执行用户代码，用户代码抛异常怎么办？
+答案：packaged_task 已经把用户异常捕获并写进 future 了。
+task() 不会向外抛用户异常（用户异常被吞进 future 了）。worker 的 try/catch(...) 只是防"其他意外"
+
+用户函数抛异常
+  ↓
+packaged_task::operator() 捕获
+  ↓
+写入 future（set_exception）
+  ↓
+worker 的 task() 正常返回（不抛）
+  ↓
+调用方 fut.get() 时重新抛出
+  ↓
+调用方 catch
+
+这是用 packaged_task 的核心收益之一——线程池内不需要关心异常类型，统一交给 future 传播。
+
+## future.get() 的几个边界行为
+行为 1：任务没跑完，get() 阻塞 ———— 这是设计好的——get() 是同步点。
+行为 2：get() 只能调一次 ———— 调用方负责只调一次。可以先用 fut.valid() 检查
+行为 3：get() 不阻塞如果任务已完成
+行为 4：future 析构不等待任务完成
+任务不会因此取消——packaged_task 还在队列/shared_ptr 还在，worker 会照跑，只是没人取结果
+如果想让任务跑完再走，必须显式 fut.get() 或 fut.wait()。
+async 返回的 future 在析构时会阻塞等结果
+
+## 边界情况清单
+面试可能会问"还有哪些坑"，一次性列全：
+
+边界 1：pool(0) 空线程池 ———— 必须兜底 n≥1。
+
+边界 2：提交的 lambda 捕获了悬空引用
+线程池不负责生命周期管理——用户 capture 的生命周期由用户保证。常见解决：
+传值捕获（[=] / [x]）/ shared_ptr 共享数据 / std::bind 绑定值（bind 默认按值存）
+
+边界 3：任务本身是 move-only
+// pool.submit([p = std::make_unique<int>(5)]{ return *p; });
+这能跑，因为 packaged_task 内部存这个 lambda（捕获 unique_ptr），lambda 本身 move-only，
+但 packaged_task 也是 move-only —— 我们用 shared_ptr 包了它，所以没事。
+
+pool.submit([](std::unique_ptr<int> p){ return *p; },
+            std::make_unique<int>(5));
+编译不过——因为 std::bind 会拷贝 unique_ptr。std::bind 局限，第六块用 std::apply 解决。
+
+# 面试版回答提纲：
+线程池 = worker 线程 + 任务队列 + mutex/cv + stop 标志。
+submit 用 packaged_task 打包（shared_ptr 包它因为 move-only 塞不进 std::function），
+任务队列存 std::function<void()> 做类型擦除，get_future 拿凭证返回给调用方，加锁入队、锁外 notify_one。
+worker 循环 wait(lk, stop_||!empty)，锁内取任务、锁外执行，退出条件 stop_ && empty。
+析构三步：置 stop_（加锁）→ notify_all → join。
+异常走 packaged_task → future → 调用方 get() 重新抛出，worker 不受影响。
+
+
+# 高频追问速查表（背下来）
+追问	一句话回答
+为什么 packaged_task 要用 shared_ptr 包？	
+它是 move-only，std::function 要求可拷贝，shared_ptr 拷贝只是复制指针
+
+队列为什么存 std::function<void()>？	
+类型擦除，统一不同返回类型的任务，worker 只管 task()
+
+wait 为什么带谓词？	
+等价 while(!pred) wait，对抗虚假唤醒 + 防止抢空队列
+
+为什么必须用 unique_lock？	
+wait 要"解锁→睡→重锁"，lock_guard 不支持中途解锁
+
+为什么 task() 在锁外？	
+锁内执行会让整个池退化成串行，失去并发性
+
+为什么 notify_one 不是 notify_all？	
+一个任务唤醒一个 worker，all 会惊群
+
+notify_one 为什么放锁外？	
+worker 醒来直接能抢锁，减少空等；放锁内也不会错但效率略差
+
+析构三步顺序？	
+① 加锁置 stop_ → ② notify_all → ③ join。反了会丢唤醒或死锁
+
+stop_ 为什么不用 atomic<bool>？	
+读写都在 mutex 下，mutex 已保证互斥和可见性；核心是 stop_||!empty 联合判断要原子，只能靠锁
+
+任务抛异常怎么办？	
+packaged_task 捕获写进 future；worker 不受影响；调用方 get() 重新抛出
+
+join 为什么不会死锁？	
+worker 退出条件 stop_ && empty，队列跑空必退；用户任务死循环除外
+
+hardware_concurrency() 返回 0 怎么办？	
+标准允许，兜底 if (n == 0) n = 1;
+
+停止后再 submit？	
+抛异常；也可以返回 set_exception 的 future，看契约设计
+
+worker 里嵌套 submit+get？	
+死锁风险，用户应避免；线程池不负责
+
+std::bind 有什么坑？	
+会拷贝参数，move-only 参数编译失败；C++17 可用 lambda+apply 替代
+
+
+# 可能被追问"能不能改进"时的答法
+面试官如果说"这个实现有什么问题"，别慌，主动列几条：
+
+std::bind 不能转发 move-only 参数 → C++17 可用 std::apply + std::invoke 版
+
+没有显式 shutdown() API → 生产版会拆出来，做到幂等
+
+线程数固定，不适应 IO 阻塞任务 → 可以上动态扩缩容或 work stealing
+
+没有任务优先级 → 队列换成 priority_queue
+
+析构期间并发 submit 是 UB → 严格契约要求用户保证，或用 shared_ptr + weak_ptr 做生命周期保护

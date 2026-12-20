@@ -331,3 +331,39 @@ readFd 返回 >0、0、-1/EAGAIN 时，handleRead 分别怎么处理？
 process_frames 里为什么先 in.peek() 读长度，之后还要 retrieve(4 + len)？如果先 retrieve(4) 再 peek() 会怎样？半包时剩在 in_ 的字节下次怎么继续？
 ### 5
 Buffer 的 ensureWritableBytes / makeSpace 大概做什么？为什么预留 kCheapPrepend = 8？
+
+## 封装
+### 1
+EpollPoller::update() 为什么先试 EPOLL_CTL_MOD，失败且 errno == ENOENT 才 EPOLL_CTL_ADD？如果先 ADD 会怎样？
+### 2
+epoll_event.data.ptr = ch 比 data.fd 省了什么？代价是什么（对象生命周期）？
+### 3
+Channel::handleEvent() 为什么顺序是 ERR → HUP → IN → OUT？为什么 ERR/HUP 要 return，IN 不 return，OUT 单独判断？
+### 4
+events_ == 0 时为什么直接 remove(ch)？如果直接 epoll_ctl(MOD, events=0) 会怎样？
+### 5
+EPOLLRDHUP 和 EPOLLPRI 为什么归到读回调？EPOLLERR/EPOLLHUP 为什么不用注册也会来？
+
+## loop
+### 1
+runOnce() 顺序是 poll → handleEvent → handleExpired → doPendingFunctors。如果 doPendingFunctors 放到 handleEvent 之前会怎样？
+### 2
+为什么 handleExpired 必须在 handleEvent 之后？
+### 3
+nextTimeoutMs() 为什么必须在 poll() 之前算？它返回 -1 表示什么？
+### 4
+pendingFunctors_ 为什么要 swap 到临时 vector 再执行，而不是锁着执行？
+### 5
+active_ 为什么每轮 clear()？poll() 的 active 参数是复用还是新建？
+
+## Timer
+### 1
+handleExpired() 为什么必须“两阶段”：先收集并 index_.erase，再执行回调？如果边遍历边执行会怎样？
+### 2
+cancel(id) 为什么是 active_.find(id) + index_.equal_range(expireMs) 按 id 匹配，而不是 index_.erase(expireMs)？
+### 3
+handleExpired 里为什么要 Timer t = it->second 先拷贝一份，而不是直接 it->second.cb()？
+### 4
+周期定时器重插时 base = max(nowMs(), t.expireMs) 的两个分支各是什么目的？
+### 5
+addTimer / cancel / handleExpired 为什么都 assert(loop_->isInLoopThread())？从别的线程调 addTimer 具体会坏在哪？
